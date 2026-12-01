@@ -73,3 +73,22 @@ test('endereço exigido apenas na Meta; duas solicitações mantêm paradas e hi
   assert.deepEqual((await db.query("select pickup_address->>'street' as street from route_stops where id in (103,104) order by id")).rows,[{street:'Rua A'},{street:'Rua B'}]);
  }finally{await db.close();}
 });
+
+test('finalização concilia as solicitações pela parada, inclusive nas rotas antigas', async () => {
+  const db=await database();
+  try {
+    await db.exec(`alter table route_stops add request_id bigint;
+      create table scheduling_requests(id bigint primary key,route_id bigint,pev_id bigint,status text);
+      insert into routes(id,status) values(10,'finished'),(11,'in_progress'),(12,'in_progress');
+      insert into scheduling_requests values (10,10,1,'scheduled'),(11,11,1,'in_service'),(12,11,1,'scheduled'),
+        (13,12,1,'scheduled'),(14,11,1,'cancelled'),(15,11,1,'scheduled'),(16,11,1,'scheduled');
+      insert into route_stops(id,route_id,pev_id,status,sequence,request_id) values
+        (10,10,1,'completed',1,10),(11,11,1,'completed',1,11),(12,11,1,'failed',2,12),
+        (13,11,1,'completed',3,13),(14,11,1,'completed',4,14),(15,11,2,'completed',5,15),(16,11,1,'pending',6,16);`);
+    await db.exec(fs.readFileSync(new URL('../supabase/migrations/20261201172000_sync_requests_on_route_finish.sql',import.meta.url),'utf8'));
+    const statuses=async()=>(await db.query('select status from scheduling_requests order by id')).rows.map(r=>r.status);
+    assert.deepEqual(await statuses(),['completed','in_service','scheduled','scheduled','cancelled','scheduled','scheduled']);
+    await db.exec("update routes set status='finished' where id=11");
+    assert.deepEqual(await statuses(),['completed','completed','not_completed','scheduled','cancelled','scheduled','scheduled']);
+  } finally {await db.close();}
+});
