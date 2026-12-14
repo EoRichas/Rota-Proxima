@@ -51,14 +51,18 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}))
     const action = String(body.action || '')
 
-    if (action === 'setup-status') {
-      const { count } = await admin.from('profiles').select('*', { count: 'exact', head: true })
-      return send({ needs_setup: !count })
-    }
-
-    if (action === 'setup') {
-      const { count } = await admin.from('profiles').select('*', { count: 'exact', head: true })
-      if (count) return send({ error: 'O sistema já possui administrador' }, 409)
+    const unavailable = () => send({ error: 'Acesso temporariamente indisponível. Tente novamente em instantes.' }, 503)
+    if (action === 'setup-status' || action === 'setup') {
+      // Instalações já configuradas nunca precisam abrir o cadastro público.
+      if (Deno.env.get('ROTA_ALLOW_INITIAL_SETUP') !== 'true') {
+        return action === 'setup-status'
+          ? send({ needs_setup: false })
+          : send({ error: 'Cadastro inicial desabilitado.' }, 403)
+      }
+      const { count, error: countError } = await admin.from('profiles').select('id', { count: 'exact', head: true })
+      if (countError || count === null || !Number.isSafeInteger(count) || count < 0) return unavailable()
+      if (action === 'setup-status') return send({ needs_setup: count === 0, setup_enabled: true })
+      if (count !== 0) return send({ error: 'O sistema já possui administrador' }, 409)
       const name = String(body.name || '').trim()
       const user = username(body.username)
       const password = String(body.password || '')
@@ -91,13 +95,14 @@ Deno.serve(async (req) => {
       if (!user || !password) return send({ error: 'Informe usuário e senha' }, 400)
 
       const since = new Date(Date.now() - 15 * 60 * 1000).toISOString()
-      const { data: attempts } = await admin
+      const { data: attempts, error: attemptsError } = await admin
         .from('login_attempts')
         .select('success,attempted_at')
         .eq('username', user)
         .gte('attempted_at', since)
         .order('attempted_at', { ascending: false })
         .limit(20)
+      if (attemptsError || !attempts) return unavailable()
       let failures = 0
       for (const attempt of attempts || []) {
         if (attempt.success) break
@@ -107,7 +112,8 @@ Deno.serve(async (req) => {
         return send({ error: 'Usuário temporariamente bloqueado. Aguarde 15 minutos e tente novamente.' }, 429)
       }
 
-      const { data: profile } = await admin.from('profiles').select('*').ilike('username', user).maybeSingle()
+      const { data: profile, error: lookupError } = await admin.from('profiles').select('*').ilike('username', user).maybeSingle()
+      if (lookupError) return unavailable()
       if (!profile || !profile.active) {
         await admin.from('login_attempts').insert({
           username: user,
@@ -123,6 +129,10 @@ Deno.serve(async (req) => {
         email: profile.auth_email,
         password,
       })
+      if (error && (error.status === 429 || error.code === 'over_request_rate_limit')) {
+        return send({ error: 'Muitas tentativas. Aguarde antes de tentar novamente.' }, 429)
+      }
+      if (error ? error.code !== 'invalid_credentials' : !data.session) return unavailable()
       await admin.from('login_attempts').insert({
         username: user,
         success: !error,

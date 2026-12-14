@@ -750,9 +750,16 @@ def edge(action,body=None,token=None):
     if token:h['Authorization']=f'Bearer {token}'
     # Login e operações administrativas não reutilizam a cookie jar da sessão
     # HTTP global. Assim uma resposta de autenticação nunca contamina outro aparelho.
-    r=stateless_post(ADMIN_FN,headers=h,json={'action':action,**(body or {})},timeout=20)
+    try:
+        r=stateless_post(ADMIN_FN,headers=h,json={**(body or {}),'action':action},timeout=20)
+    except requests.RequestException as exc:
+        raise SupaHTTPError(503,'Falha de conexão com rota-admin',SUPABASE_UNAVAILABLE_MESSAGE) from exc
+    if r.status_code >= 500:
+        raise SupaHTTPError(503,f'rota-admin: HTTP {r.status_code}',SUPABASE_UNAVAILABLE_MESSAGE)
     try:d=r.json()
     except:d={'error':r.text}
+    if not r.ok and r.status_code in (403,409,429):
+        raise SupaHTTPError(r.status_code,f'rota-admin: HTTP {r.status_code}',d.get('error') or 'Acesso indisponível.')
     if not r.ok:raise RuntimeError(d.get('error') or f'Erro {r.status_code}')
     return d
 
@@ -1097,12 +1104,12 @@ class AppHandler(BaseHTTPRequestHandler):
                 except:
                     payload=r.text[:300]
                     message=r.text
-                print('[AUTH REFRESH ERROR]',r.status_code,payload)
+                print('[AUTH REFRESH ERROR]',r.status_code)
                 # 400/401/403 representam sessão inválida. Falhas temporárias não devem
                 # virar falso logout nem apagar os cookies de autenticação existentes.
                 if r.status_code in (400,401,403):return None
                 public=AUTH_REFRESH_UNAVAILABLE_MESSAGE if r.status_code>=500 or r.status_code==429 else (message or AUTH_REFRESH_UNAVAILABLE_MESSAGE)
-                raise SupaHTTPError(r.status_code,message or f'Erro Supabase Auth {r.status_code}',public)
+                raise SupaHTTPError(r.status_code,f'Erro Supabase Auth {r.status_code}',public)
             d=r.json();access=d['access_token'];new_refresh=d['refresh_token']
             _REFRESH_RESULT_CACHE[refresh]=(now+_REFRESH_RESULT_TTL,access,new_refresh)
             if len(_REFRESH_RESULT_CACHE)>200:
@@ -1177,7 +1184,10 @@ class AppHandler(BaseHTTPRequestHandler):
     def api_get(self,path):
         try:
             if path=='/api/health':return self.send_json({'ok':True,'build':BUILD_ID,'listen':f'{HOST}:{PORT}','render':IS_RENDER,'external_url':os.environ.get('RENDER_EXTERNAL_URL','')})
-            if path=='/api/setup-status':return self.send_json(edge('setup-status'))
+            if path=='/api/setup-status':
+                result=edge('setup-status')
+                # Uma resposta antiga ou incompleta não habilita o primeiro acesso.
+                return self.send_json({'needs_setup':result.get('setup_enabled') is True and result.get('needs_setup') is True})
             if path=='/api/me':return self.send_json({'user':self.current_user()})
             if path.startswith('/api/cep/'):
                 # Consulta pública de CEP: apenas dados postais públicos, sem viagem ao Supabase.

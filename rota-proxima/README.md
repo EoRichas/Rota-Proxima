@@ -12,10 +12,14 @@ Sistema para planejamento e execução de rotas de coleta. Nesta versão, o **Su
 ## Primeiro acesso
 1. Execute `INICIAR_ROTA_PROXIMA.bat` no Windows.
 2. Abra `http://localhost:8080`.
-3. Como o banco Supabase ainda não possui usuário, o sistema pedirá para criar o primeiro Administrador.
+3. O cadastro inicial está desabilitado por padrão. Somente em uma instalação nova, vazia e com acesso restrito, habilite temporariamente o segredo `ROTA_ALLOW_INITIAL_SETUP=true` na função Supabase `rota-admin`. Crie o primeiro administrador e remova o segredo antes de abrir o acesso aos usuários. Mantenha o segredo ausente no Rota Próxima SP.
 4. Depois, cadastre Comercial, Gerente Comercial e Motoristas em **Usuários**.
 
 A senha inicial deve ter pelo menos 8 caracteres. Usuários criados pelo Administrador precisam trocar a senha no primeiro acesso.
+
+### Atualização do acesso
+
+Publique primeiro a função `supabase/functions/rota-admin/index.ts` preservando a configuração de JWT existente, depois o servidor e os arquivos estáticos. Em uma instalação configurada, `GET /api/setup-status` deve retornar `{"needs_setup":false}`. A indisponibilidade da sessão mantém a tela de login e permite reconectar. Apenas o erro 526 na verificação inicial gera até duas novas tentativas automáticas. O envio de senha não é repetido.
 
 ## Supabase
 Não existe mais `routes.db` como banco principal. Os dados ficam no Supabase, portanto computador e celulares veem a mesma base quando acessam o mesmo sistema.
