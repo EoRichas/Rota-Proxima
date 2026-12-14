@@ -35,8 +35,9 @@ function makeElement(classes=[]) {
   return element;
 }
 
-async function runScenario({setupFails=false}={}) {
+async function runScenario({sessionFails,setupFails,needsSetup}) {
   const elements=new Map([
+    ['#retrySession',makeElement(['hidden'])],
     ['#toast',makeElement(['toast','hidden'])],
     ['#authScreen',makeElement(['auth-screen'])],
     ['#appShell',makeElement(['app-shell','hidden'])],
@@ -54,9 +55,10 @@ async function runScenario({setupFails=false}={}) {
   };
   const fetch=async path=>{
     calls.push(path);
+    if(path==='/api/me' && !sessionFails)return {ok:true,status:200,json:async()=>({user:null})};
     if(path==='/api/me')return {ok:false,status:503,json:async()=>({error:'Sessão temporariamente indisponível.'})};
     if(path==='/api/setup-status' && setupFails)return {ok:false,status:503,json:async()=>({error:'Serviço temporariamente indisponível.'})};
-    if(path==='/api/setup-status')return {ok:true,status:200,json:async()=>({needs_setup:false})};
+    if(path==='/api/setup-status')return {ok:true,status:200,json:async()=>({needs_setup:needsSetup})};
     throw new Error(`Requisição inesperada: ${path}`);
   };
   const context=vm.createContext({
@@ -80,15 +82,27 @@ async function runScenario({setupFails=false}={}) {
   return {elements,calls};
 }
 
-for (const setupFails of [false,true]) {
-  const {elements,calls}=await runScenario({setupFails});
-  assert.deepEqual(calls,['/api/me','/api/setup-status']);
+const scenarios=[
+  {sessionFails:true,needsSetup:true},
+  {sessionFails:true,setupFails:true},
+  {setupFails:true},
+  {needsSetup:'false'},
+  {needsSetup:false},
+  {needsSetup:true},
+];
+for (const scenario of scenarios) {
+  const {elements,calls}=await runScenario(scenario);
+  const failed=!!(scenario.sessionFails || scenario.setupFails);
+  const setup=!failed && scenario.needsSetup===true;
+  assert.deepEqual(calls,scenario.sessionFails ? ['/api/me'] : ['/api/me','/api/setup-status']);
   assert.equal(elements.get('#authScreen').classList.contains('hidden'),false);
   assert.equal(elements.get('#appShell').classList.contains('hidden'),true);
-  assert.equal(elements.get('#loginForm').classList.contains('hidden'),false);
-  assert.equal(elements.get('#setupForm').classList.contains('hidden'),true);
-  assert.equal(elements.get('#authStatus').classList.contains('hidden'),false);
-  assert.match(elements.get('#authStatus').textContent,/indisponível/i);
+  assert.equal(elements.get('#loginForm').classList.contains('hidden'),setup);
+  assert.equal(elements.get('#setupForm').classList.contains('hidden'),!setup);
+  assert.equal(elements.get('#authStatus').classList.contains('hidden'),!failed);
+  assert.equal(elements.get('#retrySession').classList.contains('hidden'),!failed);
+  assert.equal(elements.get('#toast').classList.contains('hidden'),true);
+  if(failed)assert.match(elements.get('#authStatus').textContent,/reconectar/i);
 }
 
-console.log('boot recovery: 2 cenários aprovados');
+console.log('boot recovery: 6 cenários aprovados');

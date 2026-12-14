@@ -25,6 +25,40 @@ def handler_for(body=None):
 
 
 class SessionIsolationTests(unittest.TestCase):
+    def test_refresh_526_keeps_session_and_does_not_repeat_token(self):
+        handler = handler_for()
+        handler.auth_tokens = lambda: (None, 'example-refresh')
+        with patch.object(server, 'stateless_post') as post:
+            response = post.return_value
+            response.ok = False
+            response.status_code = 526
+            response.json.side_effect = ValueError()
+            response.text = '<html>provider error</html>'
+            status, data = handler.api_get('/api/me')
+        self.assertEqual(status, 526)
+        self.assertEqual(data['error'], server.AUTH_REFRESH_UNAVAILABLE_MESSAGE)
+        self.assertFalse(getattr(handler, 'pending_headers', []))
+        post.assert_called_once()
+
+    def test_setup_requires_explicit_permission_and_strict_booleans(self):
+        handler = handler_for()
+        for result, expected in [
+            ({'needs_setup': True}, False),
+            ({'setup_enabled': True, 'needs_setup': 'false'}, False),
+            ({'setup_enabled': True, 'needs_setup': True}, True),
+        ]:
+            with patch.object(server, 'edge', return_value=result):
+                self.assertEqual(handler.api_get('/api/setup-status'), (200, {'needs_setup': expected}))
+
+    def test_unavailable_admin_service_is_not_a_password_error(self):
+        handler = handler_for({'action': 'setup'})
+        with patch.object(server, 'stateless_post') as post:
+            post.return_value.status_code = 526
+            status, data = handler.api_write('POST', '/api/login')
+            self.assertEqual(post.call_args.kwargs['json']['action'], 'login')
+        self.assertEqual(status, 503)
+        self.assertEqual(data['error'], server.SUPABASE_UNAVAILABLE_MESSAGE)
+
     def test_auth_cookies_do_not_leak_to_the_next_keep_alive_request(self):
         class KeepAliveProbeHandler(server.AppHandler):
             def api_get(self, path):
@@ -102,8 +136,8 @@ class SessionIsolationTests(unittest.TestCase):
         source = (ROOT / 'static' / 'app.js').read_text(encoding='utf-8')
         worker = (ROOT / 'static' / 'service-worker.js').read_text(encoding='utf-8')
         self.assertIn("'X-Rota-Device-ID':DEVICE_ID", source)
-        self.assertIn('expectedUser !== String(me.user.id)', source)
-        self.assertIn('rota-proxima-shell-20261119-pickup-v3', worker)
+        self.assertIn('expectedUser !== String(user.id)', source)
+        self.assertIn('rota-proxima-shell-20261214-access-v1', worker)
 
     def test_two_logins_keep_independent_cookie_pairs(self):
         production = handler_for({'username': 'producao', 'password': 'senha-producao'})

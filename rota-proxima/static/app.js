@@ -224,39 +224,54 @@ async function getPosition(required=false) {
   }
 }
 
-async function boot() {
-  let sessionError='';
-  // Em acessos repetidos o shell vem do cache mesmo se o Render estiver
-  // acordando; mantenha uma tela útil visível durante a checagem da sessão.
-  showAuthScreen(false,'Conectando ao servidor...');
-  try {
-    const me = await api('/api/me');
-    if (me.user) {
-      const expectedUser = localValue(EXPECTED_USER_KEY);
-      if (expectedUser && expectedUser !== String(me.user.id)) {
-        await api('/api/logout', {method:'POST'}).catch(()=>{});
-        localValue(EXPECTED_USER_KEY, null);
-        throw new Error('Esta sessão não pertence a este aparelho. Entre novamente.');
-      }
-      localValue(EXPECTED_USER_KEY, String(me.user.id));
-      return enterApp(me.user);
+const loginButton = $('#loginForm button[type="submit"]');
+const retrySession = $('#retrySession');
+
+async function checkSession() {
+  // Um 526 impede a conexão com a origem. Em timeouts, o token pode
+  // já ter sido consumido e não deve ser reenviado automaticamente.
+  const delays = [1000, 3000];
+  for (let attempt=0; ; attempt++) {
+    try {
+      const me = await api('/api/me');
+      if (me?.user !== null && !me?.user?.id) throw new Error('Resposta de sessão inválida.');
+      return me.user;
+    } catch (error) {
+      if (error.status !== 526 || attempt >= delays.length) throw error;
+      showAuthScreen(false,'Reconectando ao servidor…');
+      await new Promise(resolve=>setTimeout(resolve,delays[attempt]));
     }
-  } catch (e) {
-    sessionError=e.message || 'Não foi possível verificar sua sessão.';
-  }
-  // A tela de login não precisa esperar a função remota de primeiro acesso.
-  // Em produção o usuário já pode começar a preencher enquanto essa checagem termina.
-  showAuthScreen(false,sessionError);
-  if(sessionError)toast(sessionError,'error');
-  try {
-    const setup = await api('/api/setup-status');
-    showAuthScreen(!!setup.needs_setup,sessionError);
-  } catch (e) {
-    const message=sessionError || e.message || 'Não foi possível carregar o acesso.';
-    showAuthScreen(false,message);
-    toast(message,'error');
   }
 }
+
+async function boot() {
+  retrySession.classList.add('hidden');
+  loginButton.disabled=true;
+  showAuthScreen(false,'Conectando ao servidor…');
+  try {
+    const user = await checkSession();
+    if (user) {
+      const expectedUser = localValue(EXPECTED_USER_KEY);
+      if (expectedUser && expectedUser !== String(user.id)) {
+        await api('/api/logout', {method:'POST'}).catch(()=>{});
+        localValue(EXPECTED_USER_KEY, null);
+        showAuthScreen(false,'Esta sessão não pertence a este aparelho. Entre novamente.');
+        return;
+      }
+      localValue(EXPECTED_USER_KEY, String(user.id));
+      return enterApp(user);
+    }
+    // Só uma resposta válida, sem sessão, permite verificar o primeiro acesso.
+    const setup = await api('/api/setup-status');
+    showAuthScreen(setup?.needs_setup === true);
+  } catch {
+    showAuthScreen(false,'Não foi possível confirmar o acesso. Tente reconectar em instantes.');
+    retrySession.classList.remove('hidden');
+  } finally {
+    loginButton.disabled=false;
+  }
+}
+retrySession.addEventListener('click',boot);
 
 $('#setupForm').addEventListener('submit', async e => {
   e.preventDefault();
@@ -270,6 +285,9 @@ $('#setupForm').addEventListener('submit', async e => {
 
 $('#loginForm').addEventListener('submit', async e => {
   e.preventDefault();
+  if (loginButton.disabled) return;
+  loginButton.disabled=true;
+  retrySession.classList.add('hidden');
   try {
     const data = await api('/api/login', {method:'POST', body:{username:$('#loginUsername').value, password:$('#loginPassword').value}});
     localValue(EXPECTED_USER_KEY, String(data.user.id));
@@ -277,7 +295,9 @@ $('#loginForm').addEventListener('submit', async e => {
     enterApp(data.user);
   } catch (err) {
     showAuthScreen(false,err.message);
-    toast(err.message, 'error');
+    if (!err.status || err.status >= 500) retrySession.classList.remove('hidden');
+  } finally {
+    loginButton.disabled=false;
   }
 });
 

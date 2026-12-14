@@ -15,6 +15,7 @@ try{
   args:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?['--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--disable-software-rasterizer','--single-process','--no-zygote']:undefined});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block',timezoneId:'America/Sao_Paulo'});
  const page=await context.newPage();page.setDefaultTimeout(15000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ let sessionFailures=3;
  let currentUser=null;const calls=[];let reorderBody=null;
  const pevs=Array.from({length:35},(_,i)=>({id:i+1,name:`PEV ${String(i+1).padStart(2,'0')}`,street:'Rua de teste',number:'10',city:'Sorocaba',state:'SP',lat:-23.5,lng:-47.4,location_confirmed:true,drum_installed:i===0,default_priority:'normal'}));
  const metaPev={...pevs[0],id:88,name:'Meta Reciclagem',drum_installed:false,requires_pickup_address:true};pevs.push(metaPev);
@@ -27,6 +28,10 @@ try{
  await page.route('**/api/**',async intercept=>{
   const request=intercept.request(),url=new URL(request.url()),path=url.pathname;calls.push(path);
   let json={ok:true};
+  if(path==='/api/me' && sessionFailures>0){
+    sessionFailures--;
+    return intercept.fulfill({status:526,json:{error:'Falha temporária'}});
+  }
   if(path==='/api/me')json={user:currentUser};
   else if(path==='/api/setup-status')json={needs_setup:false};
   else if(path==='/api/pevs')json={items:pevs};
@@ -51,7 +56,14 @@ try{
  });
  const base=`http://127.0.0.1:${port}`;
  await page.goto(base);await page.locator('#loginForm').waitFor({state:'visible'});
- assert.ok(calls.includes('/api/me'));assert.ok(calls.includes('/api/setup-status'));
+ await page.locator('#retrySession').waitFor({state:'visible'});
+ assert.equal(calls.filter(p=>p==='/api/me').length,3);
+ assert.ok(!calls.includes('/api/setup-status'));
+ assert.equal(await page.locator('#setupForm').isVisible(),false);
+ await page.locator('#retrySession').click();
+ await page.waitForFunction(()=>!document.querySelector('#loginForm button[type=submit]').disabled);
+ assert.equal(await page.locator('#retrySession').isVisible(),false);
+ assert.ok(calls.includes('/api/setup-status'));
  assert.equal(await page.locator('.cassola-hero-photo img').getAttribute('src'),'/cassola-login-hero-approved.webp?v=login-images-20260916-11');
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  if(process.env.ROTA_QA_SCREENSHOTS)await page.screenshot({path:process.env.ROTA_QA_SCREENSHOTS+'/login-desktop.png',fullPage:true});
@@ -61,7 +73,11 @@ try{
  assert.equal(await page.locator('.cassola-auth-visual').isVisible(),false);
  if(process.env.ROTA_QA_SCREENSHOTS)await page.screenshot({path:process.env.ROTA_QA_SCREENSHOTS+'/login-mobile.png',fullPage:true});
  await page.setViewportSize({width:1440,height:900});currentUser={id:'admin-1',name:'Administrador',username:'admin',role:'admin',must_change_password:false};
+ sessionFailures=1;
+ const beforeRecovery=calls.length;
  await page.reload();await page.locator('#appShell').waitFor({state:'visible'});
+ assert.equal(calls.slice(beforeRecovery).filter(p=>p==='/api/me').length,2);
+ assert.ok(!calls.slice(beforeRecovery).includes('/api/setup-status'));
  assert.equal(await page.locator('#authScreen').isVisible(),false); // Existing session survives a reload.
  await page.evaluate(()=>go('requests'));await page.locator('.request-select').waitFor();
  const size=await page.locator('.request-select').evaluate(el=>({height:el.offsetHeight,width:el.offsetWidth,padding:getComputedStyle(el).padding}));
